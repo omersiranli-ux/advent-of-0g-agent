@@ -8,6 +8,9 @@ import type OpenAI from "openai";
 import { MODEL, createClient, loadConfig, systemMessage } from "./lib/client.js";
 import { GIFTS_PATH, logTurn } from "./lib/log.js";
 
+const REMINDERS_PATH = "data/reminders.json";
+
+type Reminder = { task: string; date: string; reason?: string; added: string };
 type Gift = { person: string; gift: string; added: string };
 
 const tools: OpenAI.ChatCompletionTool[] = [
@@ -26,10 +29,31 @@ const tools: OpenAI.ChatCompletionTool[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "set_reminder",
+      description:
+        "Save a dated reminder for the user. Use what you remember about the user's projects and plans to fill in the task and the reason.",
+      parameters: {
+        type: "object",
+        properties: {
+          task: { type: "string", description: "What the user should do" },
+          date: { type: "string", description: "The day of the reminder, as YYYY-MM-DD" },
+          reason: { type: "string", description: "Why it matters, from what you remember about the user" },
+        },
+        required: ["task", "date"],
+      },
+    },
+  },
 ];
 
 function readGifts(): Gift[] {
   return existsSync(GIFTS_PATH) ? (JSON.parse(readFileSync(GIFTS_PATH, "utf8")) as Gift[]) : [];
+}
+
+function readReminders(): Reminder[] {
+  return existsSync(REMINDERS_PATH) ? (JSON.parse(readFileSync(REMINDERS_PATH, "utf8")) as Reminder[]) : [];
 }
 
 function runTool(name: string, rawArgs: string): string {
@@ -42,13 +66,24 @@ function runTool(name: string, rawArgs: string): string {
     writeFileSync(GIFTS_PATH, JSON.stringify(gifts, null, 2));
     return JSON.stringify({ ok: true, count: gifts.length, list: gifts.map((g) => `${g.person}: ${g.gift}`) });
   }
+  if (name === "set_reminder") {
+    const args = JSON.parse(rawArgs || "{}") as Partial<Reminder>;
+    if (!args.task || !args.date) return JSON.stringify({ ok: false, error: "task and date are required" });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date)) return JSON.stringify({ ok: false, error: "date must be YYYY-MM-DD" });
+    const reminders = readReminders();
+    reminders.push({ task: args.task, date: args.date, reason: args.reason, added: new Date().toISOString() });
+    reminders.sort((a, b) => a.date.localeCompare(b.date));
+    mkdirSync("data", { recursive: true });
+    writeFileSync(REMINDERS_PATH, JSON.stringify(reminders, null, 2));
+    return JSON.stringify({ ok: true, count: reminders.length, list: reminders.map((r) => `${r.date}: ${r.task}`) });
+  }
   return JSON.stringify({ ok: false, error: `unknown tool ${name}` });
 }
 
 const config = loadConfig();
 const client = createClient(config);
 const messages: OpenAI.ChatCompletionMessageParam[] = [
-  { role: "system", content: `${systemMessage(config)} You can keep a gift list with the add_to_gift_list tool.` },
+  { role: "system", content: `${systemMessage(config)} You can keep a gift list with the add_to_gift_list tool and save dated reminders with the set_reminder tool. Today is ${new Date().toLocaleDateString("en-CA")}.` },
 ];
 
 async function turn(text: string): Promise<void> {
